@@ -63,6 +63,12 @@ internal sealed interface ConnectWire {
         val playing: Boolean,
         val sentAt: Long,
         val playlistName: String? = null,
+        val playlistId: String? = null,
+        /** A [com.maxrave.domain.mediaservice.handler.PlaylistType] name. */
+        val playlistType: String? = null,
+        val continuation: String? = null,
+        /** How the receiver loads it, one of Config's *_CLICK: a song click starts its radio. */
+        val loadType: String? = null,
     ) : ConnectWire
 
     /** Leaving the group: forget me now rather than when the socket times out. */

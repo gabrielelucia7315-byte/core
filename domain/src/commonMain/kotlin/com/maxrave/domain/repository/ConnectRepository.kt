@@ -2,6 +2,7 @@ package com.maxrave.domain.repository
 
 import com.maxrave.domain.data.model.connect.ConnectCommand
 import com.maxrave.domain.data.model.connect.ConnectState
+import com.maxrave.domain.mediaservice.handler.QueueData
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -42,4 +43,15 @@ interface ConnectRepository {
 
     /** Asks every device to report itself again. */
     fun refresh()
+
+    /**
+     * Starts [queue] on [deviceId] at [index], replacing whatever it was playing, without touching
+     * this device's player. [loadType] is one of Config's *_CLICK, as the local handler takes it.
+     */
+    fun playOn(
+        deviceId: String,
+        queue: QueueData.Data,
+        index: Int,
+        loadType: String,
+    )
 }

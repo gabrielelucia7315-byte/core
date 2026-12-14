@@ -206,6 +206,32 @@ class ConnectRepositoryImpl(
         send(ConnectWire.Query)
     }
 
+    override fun playOn(
+        deviceId: String,
+        queue: QueueData.Data,
+        index: Int,
+        loadType: String,
+    ) {
+        val tracks = queue.listTracks
+        if (index !in tracks.indices) return
+        val start = (index - ConnectWire.HANDOFF_TRACKS_BEFORE).coerceAtLeast(0)
+        val window = tracks.drop(start).take(ConnectWire.HANDOFF_MAX_TRACKS)
+        val message =
+            ConnectWire.Handoff(
+                tracks = window.map { it.slim() },
+                index = index - start,
+                positionMs = 0L,
+                playing = true,
+                sentAt = now(),
+                playlistName = queue.playlistName,
+                playlistId = queue.playlistId,
+                playlistType = queue.playlistType?.name,
+                continuation = queue.continuation,
+                loadType = loadType,
+            )
+        if (send(message, to = deviceId)) Logger.i(TAG, "Asked $deviceId to play ${tracks[index].videoId}")
+    }
+
     private fun send(
         message: ConnectWire,
         to: String? = null,
@@ -468,13 +494,17 @@ class ConnectRepositoryImpl(
                 if (tracks.isEmpty() || index !in tracks.indices) return@withContext null
                 val start = (index - ConnectWire.HANDOFF_TRACKS_BEFORE).coerceAtLeast(0)
                 val window = tracks.drop(start).take(ConnectWire.HANDOFF_MAX_TRACKS)
+                val data = handler.queueData.value?.data
                 ConnectWire.Handoff(
                     tracks = window.map { it.slim() },
                     index = index - start,
                     positionMs = handler.player.currentPosition.coerceAtLeast(0L),
                     playing = true,
                     sentAt = now(),
-                    playlistName = handler.queueData.value?.data?.playlistName,
+                    playlistName = data?.playlistName,
+                    playlistId = data?.playlistId,
+                    playlistType = data?.playlistType?.name,
+                    continuation = data?.continuation,
                 )
             }
         if (handoff == null) {
@@ -501,13 +531,16 @@ class ConnectRepositoryImpl(
                 QueueData.Data(
                     listTracks = ArrayList(handoff.tracks),
                     firstPlayedTrack = track,
-                    playlistId = null,
+                    playlistId = handoff.playlistId,
                     playlistName = handoff.playlistName,
-                    playlistType = PlaylistType.PLAYLIST,
-                    continuation = null,
+                    playlistType =
+                        handoff.playlistType
+                            ?.let { name -> PlaylistType.entries.firstOrNull { it.name == name } }
+                            ?: PlaylistType.PLAYLIST,
+                    continuation = handoff.continuation,
                 ),
             )
-            handler.loadMediaItem(track, Config.PLAYLIST_CLICK, handoff.index)
+            handler.loadMediaItem(track, handoff.loadType ?: Config.PLAYLIST_CLICK, handoff.index)
         }
         // The position is applied once the track is really loaded: a seek into a player that has
         // not prepared it yet is dropped, and the song would start from the top.
