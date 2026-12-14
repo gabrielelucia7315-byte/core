@@ -12,5 +12,5 @@ object ConnectPrefs {
      * The relay used when the user has not set one. Empty until the relay in `server/connect-relay`
      * is deployed; then the address goes here so new installs need no setup beyond the code.
      */
-    const val DEFAULT_SERVER_URL = ""
+    const val DEFAULT_SERVER_URL = "https://simpmusic-connect-relay.gabriele-lucia7315.workers.dev"
 }
