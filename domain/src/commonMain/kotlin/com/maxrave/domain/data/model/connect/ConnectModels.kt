@@ -48,6 +48,12 @@ data class ConnectDevice(
     val queueIndex: Int,
     /** Whether the position really moves: false while that device still loads or buffers. */
     val isAdvancing: Boolean = isPlaying,
+    /** Devices playing along with this one, when it leads a multi-device group. */
+    val followers: List<String> = emptyList(),
+    /** The device this one plays along with, when it follows one. */
+    val followingId: String? = null,
+    /** How much later than the group this device plays, in ms; negative = earlier. */
+    val delayMs: Long = 0,
 ) {
     fun positionNow(nowMs: Long): Long {
         val moved = if (isPlaying && isAdvancing) (nowMs - positionAtMs).coerceAtLeast(0L) else 0L
@@ -65,6 +71,14 @@ data class ConnectState(
     val serverUrl: String = "",
     /** The other devices online in the group, the ones playing first. */
     val devices: List<ConnectDevice> = emptyList(),
+    /** Whether the output picker offers several devices at once instead of moving playback. */
+    val multiMode: Boolean = false,
+    /** Devices playing along with this one, while it leads a group. */
+    val followers: List<String> = emptyList(),
+    /** The device this one plays along with, while it follows one. */
+    val followingId: String? = null,
+    /** This device's own delay, see [ConnectDevice.delayMs]. */
+    val selfDelayMs: Long = 0,
 )
 
 /** What one device can ask another to do. */

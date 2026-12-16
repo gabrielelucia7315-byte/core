@@ -54,4 +54,26 @@ interface ConnectRepository {
         index: Int,
         loadType: String,
     )
+
+    /** Picks how the output picker works: one device at a time, or several together. */
+    suspend fun setMultiMode(enabled: Boolean)
+
+    /**
+     * Adds [deviceId] to, or removes it from, the devices playing along with [leaderId]. Either may
+     * be this device; the leader keeps the list.
+     */
+    fun setGroupMember(
+        leaderId: String,
+        deviceId: String,
+        member: Boolean,
+    )
+
+    /** Sets how much later than the group [deviceId] plays, in ms (negative = earlier). */
+    fun setDelay(
+        deviceId: String,
+        delayMs: Long,
+    )
+
+    /** Holds the follower's position corrections, while a calibration listens to the room. */
+    fun holdSync(held: Boolean)
 }

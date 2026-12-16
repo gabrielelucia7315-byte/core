@@ -7,6 +7,8 @@ object ConnectPrefs {
     const val DEVICE_ID = "connect_device_id"
     const val DEVICE_NAME = "connect_device_name"
     const val SERVER_URL = "connect_server_url"
+    const val MULTI_MODE = "connect_multi_mode"
+    const val DELAY_MS = "connect_delay_ms"
 
     /**
      * The relay used when the user has not set one. Empty until the relay in `server/connect-relay`

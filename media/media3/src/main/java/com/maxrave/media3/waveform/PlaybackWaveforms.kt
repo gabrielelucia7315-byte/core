@@ -99,6 +99,10 @@ internal class PlaybackWaveforms(
             track.counts = track.counts.copyOf(size)
         }
         val data = pcm.asReadOnlyBuffer().order(if (encoding == C.ENCODING_PCM_16BIT_BIG_ENDIAN) ByteOrder.BIG_ENDIAN else ByteOrder.LITTLE_ENDIAN)
+        val tapEnergy = PlaybackEnergyTap.enabled
+        var tapSlot = -1L
+        var tapSquares = 0.0
+        var tapCount = 0
         for (frame in 0 until frames) {
             val timeUs = startUs + frame * 1_000_000L / sampleRate
             val bar = (timeUs / 1_000_000.0 * WAVEFORM_BARS_PER_SECOND).toInt()
@@ -121,10 +125,23 @@ internal class PlaybackWaveforms(
                 mono += sample
             }
             track.bass.add(timeUs, (mono / channels).toFloat(), sampleRate)
+            if (tapEnergy) {
+                val slot = timeUs / 1000L / PlaybackEnergyTap.SLOT_MS
+                if (slot != tapSlot) {
+                    if (tapCount > 0) PlaybackEnergyTap.add(mediaId, tapSlot, tapSquares, tapCount)
+                    tapSlot = slot
+                    tapSquares = 0.0
+                    tapCount = 0
+                }
+                val m = mono / channels
+                tapSquares += m * m
+                tapCount++
+            }
             track.sums[bar] += squares / channels
             track.counts[bar]++
             track.lastBar = maxOf(track.lastBar, bar)
         }
+        if (tapCount > 0) PlaybackEnergyTap.add(mediaId, tapSlot, tapSquares, tapCount)
         val now = nanoTime()
         if (track.lastBar > track.publishedBar || track.publishedAt == Long.MIN_VALUE || now - track.publishedAt >= PUBLISH_INTERVAL_NS) {
             val rms = FloatArray(track.lastBar + 1) { if (track.counts[it] > 0L) sqrt(track.sums[it] / track.counts[it]).toFloat() else 0f }

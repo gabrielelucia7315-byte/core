@@ -36,6 +36,12 @@ internal sealed interface ConnectWire {
          * buffering, even though [playing] is already true. Null from older versions.
          */
         val advancing: Boolean? = null,
+        /** Devices playing along with this one (multi-device mode). */
+        val followers: List<String>? = null,
+        /** The device this one plays along with (multi-device mode). */
+        val following: String? = null,
+        /** How much later than the group this device plays, ms. */
+        val delayMs: Long? = null,
     ) : ConnectWire
 
     /** Clock check: answered with a [Pong] carrying the receiver's clock. */
@@ -88,6 +94,28 @@ internal sealed interface ConnectWire {
         val continuation: String? = null,
         /** How the receiver loads it, one of Config's *_CLICK: a song click starts its radio. */
         val loadType: String? = null,
+        /** Multi-device mode: play along with the sender instead of taking its place. */
+        val follow: Boolean = false,
+    ) : ConnectWire
+
+    /** Sent to a group's leader: add [deviceId] to, or remove it from, the devices playing along. */
+    @Serializable
+    @SerialName("group_edit")
+    data class GroupEdit(
+        val deviceId: String,
+        val member: Boolean,
+    ) : ConnectWire
+
+    /** Sent by a leader to a follower it lets go: stop playing along. */
+    @Serializable
+    @SerialName("unfollow")
+    data object Unfollow : ConnectWire
+
+    /** Sets the receiver's own delay, ms. */
+    @Serializable
+    @SerialName("set_delay")
+    data class SetDelay(
+        val delayMs: Long,
     ) : ConnectWire
 
     /** Leaving the group: forget me now rather than when the socket times out. */

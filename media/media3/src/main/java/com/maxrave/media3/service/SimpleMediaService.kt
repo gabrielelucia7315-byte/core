@@ -24,6 +24,11 @@ import com.maxrave.media3.R
 import com.maxrave.media3.extension.toCommandButton
 import com.maxrave.media3.utils.CoilBitmapLoader
 import com.maxrave.media3.utils.sizeLimitedForSession
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
@@ -40,6 +45,8 @@ internal class SimpleMediaService :
     private val coilBitmapLoader: CoilBitmapLoader by inject<CoilBitmapLoader>()
 
     private var mediaSession: MediaLibrarySession? = null
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val simpleMediaSessionCallback: MediaLibrarySession.Callback by inject<MediaLibrarySession.Callback>()
 
@@ -103,6 +110,18 @@ internal class SimpleMediaService :
             )
         }
 
+        // SimpMusic Connect: while another device plays and this one does not, the session shows it.
+        serviceScope.launch {
+            SessionPlayerOverride.player.collect { override ->
+                val session = mediaSession ?: return@collect
+                val target = override ?: player
+                if (session.player !== target) {
+                    Logger.i("Service", "Session player: ${if (override == null) "local" else "remote device"}")
+                    session.player = target
+                }
+            }
+        }
+
         val sessionToken = SessionToken(this, ComponentName(this, SimpleMediaService::class.java))
         val controllerFuture = MediaController.Builder(this, sessionToken).buildAsync()
         controllerFuture.addListener({ controllerFuture.get() }, MoreExecutors.directExecutor())
@@ -141,7 +160,11 @@ internal class SimpleMediaService :
         runBlocking {
             try {
                 // Release MediaSession (don't release player - CrossfadeExoPlayerAdapter manages it)
+                serviceScope.cancel()
                 mediaSession?.run {
+                    // Never pause another device of the Connect group on the way out.
+                    val local = this@SimpleMediaService.player
+                    if (this.player !== local) this.player = local
                     this.player.pause()
                     this.player.playWhenReady = false
                     // Don't call this.player.release() - CrossfadeExoPlayerAdapter manages player lifecycle
