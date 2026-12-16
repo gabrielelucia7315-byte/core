@@ -46,9 +46,11 @@ data class ConnectDevice(
     val queueOffset: Int,
     /** Absolute index of the playing track in that device's queue. */
     val queueIndex: Int,
+    /** Whether the position really moves: false while that device still loads or buffers. */
+    val isAdvancing: Boolean = isPlaying,
 ) {
     fun positionNow(nowMs: Long): Long {
-        val moved = if (isPlaying) (nowMs - positionAtMs).coerceAtLeast(0L) else 0L
+        val moved = if (isPlaying && isAdvancing) (nowMs - positionAtMs).coerceAtLeast(0L) else 0L
         val position = positionMs + moved
         return if (durationMs > 0) position.coerceAtMost(durationMs) else position
     }

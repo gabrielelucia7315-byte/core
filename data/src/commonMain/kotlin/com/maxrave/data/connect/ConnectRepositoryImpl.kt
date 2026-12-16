@@ -39,6 +39,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.simpmusic.loginsync.connect.ConnectCrypto
 import org.simpmusic.loginsync.connect.ConnectRelayClient
+import kotlin.concurrent.Volatile
 import kotlin.math.abs
 import kotlin.time.Clock
 import kotlin.time.TimeSource
@@ -69,6 +70,16 @@ class ConnectRepositoryImpl(
     private val devicesLock = Mutex()
     private val online = mutableSetOf<String>()
     private val lastHeard = mutableMapOf<String, Long>()
+
+    /**
+     * Each device's clock minus this one's, measured with [ConnectWire.Ping]: phones and computers
+     * often disagree by seconds, and a position is moved forward by the age its sender stamped.
+     */
+    private val clockOffsets = mutableMapOf<String, ClockSample>()
+    private val pingSentAt = mutableMapOf<String, Long>()
+
+    /** The track whose position was last seen moving forward; see [ConnectWire.State.advancing]. */
+    @Volatile private var advancingMediaId: String? = null
 
     /** Kicks a state report out of the debounce early: seeks, and anything a command changed. */
     private val publishNow = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
@@ -277,6 +288,7 @@ class ConnectRepositoryImpl(
                 queue = tracks.drop(offset).take(ConnectWire.STATE_QUEUE_SIZE).map { it.toWire() },
                 queueOffset = offset,
                 queueIndex = index,
+                advancing = track != null && handler.player.playWhenReady && advancingMediaId == item?.mediaId,
             )
         }
 
@@ -300,17 +312,45 @@ class ConnectRepositoryImpl(
         }
     }
 
-    /** A seek changes neither the track nor play/pause, so it is spotted from the progress ticks. */
+    /**
+     * A seek changes neither the track nor play/pause, so it is spotted from the progress ticks.
+     * The same ticks tell when the position really starts or stops moving: a new track reports
+     * "playing" while it is still loading, and another device must not run its clock until the
+     * sound starts.
+     */
     private suspend fun publishOnSeek() {
         var lastProgress = 0L
         var lastAt = 0L
+        var lastMediaId: String? = null
+        var stillSince = 0L
         handler.simpleMediaState.collect { mediaState ->
+            val mediaId = handler.nowPlaying.value?.mediaId
+            if (mediaId != lastMediaId) {
+                lastMediaId = mediaId
+                advancingMediaId = null
+                stillSince = 0L
+            }
             val progress = (mediaState as? SimpleMediaState.Progress)?.progress ?: return@collect
             val at = CLOCK.elapsedNow().inWholeMilliseconds
             val expected = lastProgress + if (handler.player.isPlaying) at - lastAt else 0L
             val jumped = lastAt != 0L && abs(progress - expected) > SEEK_DETECT_MS
+            val moved = lastAt != 0L && progress > lastProgress
             lastProgress = progress
             lastAt = at
+            if (moved) {
+                stillSince = 0L
+                if (advancingMediaId != mediaId) {
+                    advancingMediaId = mediaId
+                    publishNow.tryEmit(Unit)
+                }
+            } else if (advancingMediaId != null) {
+                if (stillSince == 0L) {
+                    stillSince = at
+                } else if (at - stillSince > STALL_DETECT_MS && handler.player.playWhenReady) {
+                    advancingMediaId = null
+                    publishNow.tryEmit(Unit)
+                }
+            }
             if (jumped) publishNow.tryEmit(Unit)
         }
     }
@@ -371,7 +411,12 @@ class ConnectRepositoryImpl(
         message: ConnectWire,
     ) {
         when (message) {
-            is ConnectWire.State -> remember(from, message)
+            is ConnectWire.State -> {
+                remember(from, message)
+                checkClock(from)
+            }
+            is ConnectWire.Ping -> send(ConnectWire.Pong(message.t0, now()), to = from)
+            is ConnectWire.Pong -> onPong(from, message)
             ConnectWire.Query -> publish(to = from)
             is ConnectWire.Command -> {
                 apply(message)
@@ -388,8 +433,9 @@ class ConnectRepositoryImpl(
         state: ConnectWire.State,
     ) {
         val now = now()
-        // Clocks on two devices disagree by a little; trust the sender's age only within reason.
-        val age = (now - state.sentAt).coerceIn(0L, MAX_TRUSTED_AGE_MS)
+        // The sender stamped its own clock; moved onto this one's when the offset is known, and
+        // trusted only within reason either way.
+        val age = (now - toLocalClock(id, state.sentAt)).coerceIn(0L, MAX_TRUSTED_AGE_MS)
         val device =
             ConnectDevice(
                 id = id,
@@ -406,6 +452,7 @@ class ConnectRepositoryImpl(
                 queue = state.queue.map { it.toDomain() },
                 queueOffset = state.queueOffset,
                 queueIndex = state.queueIndex,
+                isAdvancing = state.advancing ?: state.playing,
             )
         devicesLock.withLock {
             online.add(id)
@@ -420,6 +467,8 @@ class ConnectRepositoryImpl(
             online.remove(id)
             devices.remove(id)
             lastHeard.remove(id)
+            clockOffsets.remove(id)
+            pingSentAt.remove(id)
         }
         emitDevices()
     }
@@ -559,7 +608,7 @@ class ConnectRepositoryImpl(
             Logger.w(TAG, "Handoff track did not load in time; it plays from the start")
             return
         }
-        val travelled = (now() - handoff.sentAt).coerceIn(0L, MAX_TRUSTED_AGE_MS)
+        val travelled = (now() - toLocalClock(from, handoff.sentAt)).coerceIn(0L, MAX_TRUSTED_AGE_MS)
         val target = handoff.positionMs + if (handoff.playing) travelled else 0L
         withContext(Dispatchers.Main) {
             if (target > RESUME_THRESHOLD_MS) handler.player.seekTo(target)
@@ -593,6 +642,66 @@ class ConnectRepositoryImpl(
 
     private fun now(): Long = Clock.System.now().toEpochMilliseconds()
 
+    // ─────────────────────────── clocks ───────────────────────────
+
+    /** Asks [id] for its clock when this device has no fresh measure of it. */
+    private suspend fun checkClock(id: String) {
+        val now = now()
+        val due =
+            devicesLock.withLock {
+                val sample = clockOffsets[id]
+                val fresh = sample != null && now - sample.measuredAt < CLOCK_RECHECK_MS
+                val asked = pingSentAt[id]?.let { now - it < CLOCK_PING_GAP_MS } == true
+                if (fresh || asked) {
+                    false
+                } else {
+                    pingSentAt[id] = now
+                    true
+                }
+            }
+        if (due) send(ConnectWire.Ping(now), to = id)
+    }
+
+    /** NTP's arithmetic over the relay: the peer read its clock halfway through the round trip. */
+    private suspend fun onPong(
+        from: String,
+        pong: ConnectWire.Pong,
+    ) {
+        val t3 = now()
+        val rtt = t3 - pong.t0
+        if (rtt < 0 || rtt > MAX_CLOCK_RTT_MS) return
+        val offset = pong.t1 - (pong.t0 + t3) / 2
+        val samples =
+            devicesLock.withLock {
+                val old = clockOffsets[from]
+                val count = (old?.samples ?: 0) + 1
+                // A quicker round trip is a tighter measure; an old one is replaced regardless.
+                clockOffsets[from] =
+                    if (old == null || rtt <= old.rttMs || t3 - old.measuredAt > CLOCK_RECHECK_MS / 2) {
+                        ClockSample(offset, rtt, t3, count)
+                    } else {
+                        ClockSample(old.offsetMs, old.rttMs, old.measuredAt, count)
+                    }
+                pingSentAt.remove(from)
+                count
+            }
+        Logger.i(TAG, "Clock of $from is $offset ms from ours (round trip $rtt ms)")
+        // A second, quick sample usually beats the first, sent while the relay was waking up.
+        if (samples < 2) send(ConnectWire.Ping(now()), to = from)
+    }
+
+    private fun toLocalClock(
+        id: String,
+        peerTime: Long,
+    ): Long = peerTime - (clockOffsets[id]?.offsetMs ?: 0L)
+
+    private class ClockSample(
+        val offsetMs: Long,
+        val rttMs: Long,
+        val measuredAt: Long,
+        val samples: Int,
+    )
+
     private companion object {
         val CLOCK = TimeSource.Monotonic.markNow()
         const val PUBLISH_DEBOUNCE_MS = 400L
@@ -601,6 +710,10 @@ class ConnectRepositoryImpl(
         const val SILENT_DEVICE_MS = 50_000L
         const val SEEK_DETECT_MS = 2_500L
         const val MAX_TRUSTED_AGE_MS = 5_000L
+        const val STALL_DETECT_MS = 800L
+        const val CLOCK_RECHECK_MS = 300_000L
+        const val CLOCK_PING_GAP_MS = 10_000L
+        const val MAX_CLOCK_RTT_MS = 3_000L
         const val LOAD_TIMEOUT_MS = 20_000L
         const val RESUME_THRESHOLD_MS = 1_500L
     }

@@ -31,6 +31,25 @@ internal sealed interface ConnectWire {
         val queue: List<WireTrack> = emptyList(),
         val queueOffset: Int = 0,
         val queueIndex: Int = 0,
+        /**
+         * Whether [positionMs] is really moving: false while the track is still loading or
+         * buffering, even though [playing] is already true. Null from older versions.
+         */
+        val advancing: Boolean? = null,
+    ) : ConnectWire
+
+    /** Clock check: answered with a [Pong] carrying the receiver's clock. */
+    @Serializable
+    @SerialName("ping")
+    data class Ping(
+        val t0: Long,
+    ) : ConnectWire
+
+    @Serializable
+    @SerialName("pong")
+    data class Pong(
+        val t0: Long,
+        val t1: Long,
     ) : ConnectWire
 
     /** "Tell me about yourself": answered with a [State] to the sender. */
